@@ -55,12 +55,14 @@ cd zapret-discord-youtube-linux
 ## О версиях
 
 Адаптер по умолчанию использует:
-- **nfqws**: v72.9 (рекомендованная версия, прописана в `src/lib/constants.sh` как `ZAPRET_RECOMMENDED_VERSION`)
-- **Стратегии**: [коммит ef19845a801e4e743f7bdfdbd58f9745c6adbd60](https://github.com/Flowseal/zapret-discord-youtube/commit/ef19845a801e4e743f7bdfdbd58f9745c6adbd60) (прописан в `src/lib/constants.sh` как `MAIN_REPO_REV`)
+- **nfqws2**: v1.0.8 из `bol-van/zapret2` (сохраняется как `nfqws` для совместимости с запуском).
+- **Стратегии**: [коммит 7b09000c6dd41d616525c8f9ca9b66161fa0d6fe](https://github.com/Flowseal/zapret-discord-youtube/commit/7b09000c6dd41d616525c8f9ca9b66161fa0d6fe), совместимый с zapret2.
+
+При обновлении предыдущая директория стратегий сохраняется как `zapret-latest.backup.*`; пользовательские списки в `user-lists` не перезаписываются.
 
 Вы можете изменить версии:
 - Интерактивно: `./service.sh download-deps` (выбор из доступных версий)
-- Напрямую: `./service.sh download-deps -z v72.9 -s main`
+- Напрямую: `./service.sh download-deps -z v1.0.8 -s main`
 - В коде: отредактируйте константы в `src/lib/constants.sh`
 
 Если текущая версия не работает, попробуйте [стабильные релизы](https://github.com/Sergeydigl3/zapret-discord-youtube-linux/releases).
@@ -112,7 +114,7 @@ gamefiterudp=true
 ./service.sh download-deps --default
 
 # Скачать конкретные версии
-./service.sh download-deps -z v72.9 -s main
+./service.sh download-deps -z v1.0.8 -s main
 
 # Показать доступные стратегии
 ./service.sh strategy list

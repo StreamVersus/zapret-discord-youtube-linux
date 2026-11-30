@@ -30,6 +30,7 @@ detect_platform_dir() {
                 i686|i386) platform="linux-x86" ;;
                 armv7*|armv6*) platform="linux-arm" ;;
                 aarch64) platform="linux-arm64" ;;
+                riscv64) platform="linux-riscv64" ;;
                 mips64) platform="linux-mips64" ;;
                 mips64el) platform="linux-mips64el" ;;
                 mipsel) platform="linux-mipsel" ;;
@@ -79,14 +80,13 @@ resolve_zapret_version() {
 # Скачивание релиза zapret
 download_zapret_release() {
     local tag="$1"
-    local archive="zapret-${tag}.tar.gz"
+    local archive="zapret2-${tag}.tar.gz"
     local url="https://github.com/${ZAPRET_REPO}/releases/download/${tag}/${archive}"
-    local tmp="/tmp/${archive}"
-    
-    elevate rm -rf "$tmp"
+    local tmp
+    tmp=$(mktemp "${TMPDIR:-/tmp}/zapret2-download.XXXXXXXX") || return 1
 
     log "Скачивание zapret: $url" >&2
-    curl -fL "$url" -o "$tmp" || handle_error "Ошибка при скачивании zapret"
+    curl -fL "$url" -o "$tmp" || { rm -f "$tmp"; return 1; }
     echo "$tmp"
 }
 
@@ -95,7 +95,7 @@ extract_nfqws_binary() {
     local archive="$1"
     local platform_dir="$2"
     local out_dir="$3"
-    local binary_name="nfqws"
+    local binary_name="nfqws2"
     local tmpdir
     tmpdir=$(mktemp -d)
 
@@ -107,10 +107,14 @@ extract_nfqws_binary() {
 
     [[ -z "$bin_path" ]] && handle_error "Бинарник ${binary_name} не найден для платформы ${platform_dir}"
 
-    cp "$bin_path" "${out_dir}/${binary_name}"
-    chmod +x "${out_dir}/${binary_name}"
+    # Replace the launcher path itself, never follow an existing nfqws symlink.
+    local staged_binary
+    staged_binary=$(mktemp "${out_dir}/.nfqws.XXXXXXXX") || return 1
+    cp "$bin_path" "$staged_binary" || return 1
+    chmod +x "$staged_binary" || return 1
+    mv -f "$staged_binary" "${out_dir}/nfqws" || return 1
 
-    log "Бинарник сохранён: ${out_dir}/${binary_name}" >&2
+    log "Бинарник nfqws2 сохранён: ${out_dir}/nfqws" >&2
     rm -rf "$tmpdir" "$archive"
 }
 
@@ -131,13 +135,13 @@ download_nfqws() {
     tag=$(resolve_zapret_version "$version")
     log "Используется версия релиза: $tag" >&2
 
-    archive=$(download_zapret_release "$tag")
-    extract_nfqws_binary "$archive" "$platform" "$out_dir"
+    archive=$(download_zapret_release "$tag") || return 1
+    extract_nfqws_binary "$archive" "$platform" "$out_dir" || return 1
 
     # Проверяем что файл создан
     if [[ ! -f "$out_dir/nfqws" ]]; then
         show_error "Бинарник nfqws не был создан"
-        return 0
+        return 1
     fi
 
     log "Бинарник nfqws успешно загружен" >&2

@@ -132,68 +132,51 @@ stop_nfqws() {
 setup_repository() {
     local user_lists_dir="$BASE_DIR/user-lists"
     local version="${1:-$MAIN_REPO_REV}"
+    local staging backup file
 
-    if [ -d "$REPO_DIR" ]; then
-        # В интерактивном режиме спрашиваем подтверждение
-        if [[ "${INTERACTIVE_MODE:-false}" == "true" ]]; then
-            log "Обнаружен существующий репозиторий стратегий."
-            read -p "Удалить существующий репозиторий и загрузить заново? [y/N]: " confirm
-            if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
-                log "Использование существующей версии репозитория."
-                return 0
-            fi
-        fi
-
-        if [[ -d "$REPO_DIR/lists" && -d "$user_lists_dir" ]]; then
-            log "Копирование lists"
-            rm -f "$user_lists_dir"/*
-            cp "$REPO_DIR/lists"/* "$user_lists_dir/"  
-        fi
-        log "Удаление существующего репозитория..."
-        rm -rf "$REPO_DIR"
+    if [[ -d "$REPO_DIR" && "${INTERACTIVE_MODE:-false}" == true ]]; then
+        log "Обнаружен существующий репозиторий стратегий."
+        read -r -p "Загрузить новую версию, сохранив старую? [y/N]: " confirm
+        [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     fi
 
+    # Stage the new checkout alongside the target so a failed download never
+    # destroys the existing strategies. Preserve the old directory as a backup.
+    staging=$(mktemp -d "${REPO_DIR}.download.XXXXXXXX") || return 1
     log "Клонирование репозитория (версия: $version)..."
-
-    # Проверяем, является ли версия хешем коммита (40 символов hex)
     if [[ "$version" =~ ^[0-9a-f]{40}$ ]]; then
-        # Для хеша коммита клонируем весь репозиторий и делаем checkout
-        git clone "$REPO_URL" "$REPO_DIR" || \
-            handle_error "Ошибка при клонировании репозитория"
-
-        cd "$REPO_DIR" || handle_error "Не удалось перейти в директорию $REPO_DIR"
-        git checkout "$version" || \
-            handle_error "Ошибка при переключении на коммит '$version'. Проверьте, что коммит существует."
-        cd - > /dev/null
+        git clone "$REPO_URL" "$staging" && git -C "$staging" checkout "$version" || {
+            echo "Ошибка при загрузке стратегий; существующая версия не изменена." >&2
+            return 1
+        }
     else
-        # Для тега или ветки используем shallow clone
-        git clone --branch "$version" --depth 1 "$REPO_URL" "$REPO_DIR" || \
-            handle_error "Ошибка при клонировании репозитория. Проверьте, что версия '$version' существует."
+        git clone --branch "$version" --depth 1 "$REPO_URL" "$staging" || {
+            echo "Ошибка при загрузке стратегий; существующая версия не изменена." >&2
+            return 1
+        }
+    fi
+    if [[ ! -d "$staging/lists" || ! -d "$staging/lua" ]] ||
+       ! grep -qi 'winws2\.exe' "$staging"/general*.bat; then
+        echo "Ошибка: выбранная версия стратегий не поддерживает zapret2." >&2
+        return 1
     fi
 
-    chmod +x "$BASE_DIR/src/rename_bat.sh"
-    rm -rf "$REPO_DIR/.git"
-    "$BASE_DIR/src/rename_bat.sh" || handle_error "Ошибка при переименовании файлов"
+    mkdir -p "$user_lists_dir" || return 1
+    for file in ipset-exclude-user.txt list-general-user.txt list-exclude-user.txt; do
+        [[ -e "$user_lists_dir/$file" ]] || touch "$user_lists_dir/$file" || return 1
+        # Keep upstream files intact; the parser falls back to user-lists.
+        [[ -e "$staging/lists/$file" ]] || ln "$user_lists_dir/$file" "$staging/lists/$file" 2>/dev/null || true
+    done
 
-    # Создаём пользовательские списки (только если в стратегиях есть директория lists)
-    if [[ -d "$REPO_DIR/lists" ]]; then
-        local user_lists_dir="$BASE_DIR/user-lists"
-        mkdir -p "$user_lists_dir"
-
-        # Создаем lists (touch не перезаписывает файлы если они существовали)
-        touch "$user_lists_dir/ipset-exclude-user.txt"
-        touch "$user_lists_dir/list-general-user.txt"
-        touch "$user_lists_dir/list-exclude-user.txt"
-
-        # Делаем файлы читаемыми для всех (nfqws запускается под nobody)
-        chmod 644 "$user_lists_dir/ipset-exclude-user.txt"
-        chmod 644 "$user_lists_dir/list-general-user.txt"
-        chmod 644 "$user_lists_dir/list-exclude-user.txt"
-
-        # Создаём хардлинки (не симлинки!) чтобы обойти проблемы с доступом к /home/user
-        for file in "$user_lists_dir"/*; do
-            ln -f "$file" "$REPO_DIR/lists/" 2>/dev/null || true
-        done
+    if [[ -e "$REPO_DIR" || -L "$REPO_DIR" ]]; then
+        backup=$(mktemp -d "${REPO_DIR}.backup.XXXXXXXX") || return 1
+        rmdir "$backup" || return 1
+        mv "$REPO_DIR" "$backup" || return 1
+        log "Предыдущие стратегии сохранены: $backup"
+    fi
+    if ! mv "$staging" "$REPO_DIR"; then
+        [[ -n "$backup" ]] && mv "$backup" "$REPO_DIR"
+        return 1
     fi
 }
 

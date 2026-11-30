@@ -8,18 +8,18 @@
 show_download_deps_usage() {
     echo "Usage: $(basename "$0") download-deps [options]"
     echo
-    echo "Download/update zapret (nfqws) and strategies repositories."
+    echo "Download/update zapret2 (nfqws2) and strategies repositories."
     echo
     echo "Options:"
     echo "    -d, --default               Use recommended versions (non-interactive)"
-    echo "    -z, --zapret-version VER    Zapret version (e.g., v72.9)"
+    echo "    -z, --zapret-version VER    Zapret2 version (e.g., v1.0.8)"
     echo "    -s, --strat-version VER     Strategy version (commit hash or tag)"
     echo "    -h, --help                  Show this help"
     echo
     echo "Examples:"
     echo "    $(basename "$0") download-deps                    # Interactive mode"
     echo "    $(basename "$0") download-deps --default          # Use recommended versions"
-    echo "    $(basename "$0") download-deps -z v72.9 -s master   # Specific versions"
+    echo "    $(basename "$0") download-deps -z v1.0.8 -s master   # Specific versions"
 }
 
 # Подменю управления зависимостями
@@ -117,7 +117,7 @@ handle_download_deps_command() {
     if [[ $zapret_version != "" ]]; then
         echo ""
         echo "Загрузка nfqws (version: $zapret_version)..."
-        download_nfqws "$zapret_version"
+        download_nfqws "$zapret_version" || return 1
     else
         echo ""
         echo "Пропуск загрузки nfqws"
@@ -130,7 +130,7 @@ handle_download_deps_command() {
 
         # Устанавливаем глобальный флаг интерактивности для setup_repository
         INTERACTIVE_MODE="$interactive"
-        setup_repository "$strat_version"
+        setup_repository "$strat_version" || return 1
 
         echo ""
         echo "Зависимости успешно загружены."
