@@ -41,9 +41,12 @@ latest_mode=$(get_mode_ipset)
 
 # Функции
 parse_strategies(){
-    for strategy in $("$SERVICE_SCRIPT" strategy list | grep "\.bat"); do
-        STRATEGIES+=("$strategy")
-    done
+    local listing strategy
+    listing=$("$SERVICE_SCRIPT" strategy list) || return 1
+    STRATEGIES=()
+    while IFS= read -r strategy; do
+        [[ "$strategy" == *.bat ]] && STRATEGIES+=("$strategy")
+    done <<< "$listing"
 }
 
 change_ipset(){
@@ -125,8 +128,8 @@ set_configuration(){
 
     strategy=$1
     
-    echo -e "interface=any\ngamefiltertcp=false\ngamefilterudp=false\nstrategy=$strategy" > "$SCRIPT_DIR"/conf.env
-    "$SERVICE_SCRIPT" service install >> /dev/null 2>&1
+    printf 'interface=any\ngamefiltertcp=false\ngamefilterudp=false\nstrategy=%q\n' "$strategy" > "$SCRIPT_DIR"/conf.env
+    "$SERVICE_SCRIPT" service install >/dev/null || return 1
     sleep 2
 }
 
@@ -143,7 +146,7 @@ restore_config_file(){
 
 get_quic_x_tcp(){
     for strategy in "${TCP_WORKED[@]}"; do
-        if printf "%s\n" "${QUIC_WORKED[@]}" | grep -qx "$strategy" ; then
+        if printf "%s\n" "${QUIC_WORKED[@]}" | grep -Fxq -- "$strategy" ; then
             BOTH_WORKED+=("$strategy")
         fi
     done
@@ -179,14 +182,20 @@ write_to_file(){
 }
 
 # Запуск программы
-parse_strategies
+if ! parse_strategies || [[ ${#STRATEGIES[@]} -eq 0 ]]; then
+    echo "Не удалось получить список стратегий." >&2
+    exit 1
+fi
 backup_config_file
 change_ipset "$ANY"
 
 trap 'change_ipset $latest_mode; return_results; write_to_file; clear_configuration; restore_config_file; exit' SIGINT
 for strategy in "${STRATEGIES[@]}"; do
-    set_configuration "$strategy"
-    check_configuration_work "$strategy"
+    if set_configuration "$strategy"; then
+        check_configuration_work "$strategy"
+    else
+        echo "Не удалось запустить стратегию: $strategy" >&2
+    fi
     clear_configuration
 done
 
