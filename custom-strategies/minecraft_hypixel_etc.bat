@@ -10,11 +10,14 @@ echo:
 
 set "BIN=%~dp0bin\"
 set "LISTS=%~dp0lists\"
+set "LUA=%~dp0lua\"
 cd /d %BIN%
 
 
-start "zapret: %~n0" /min "%BIN%winws.exe" ^
---wf-tcp=80,443,2053,2083,2087,2096,8443,25565 ^
---wf-udp=443,19294-19344,50000-50100,25565 ^
+start "zapret: %~n0" /min "%BIN%winws2.exe" ^
+--wf-tcp-out=80,443,2053,2083,2087,2096,8443,25565 ^
+--wf-udp-out=443,19294-19344,50000-50100,25565 ^
 
---filter-tcp=25565 --ipset-exclude="%LISTS%ipset-exclude.txt" --dpi-desync-any-protocol=1 --dpi-desync-cutoff=n5 --dpi-desync=multisplit --dpi-desync-split-seqovl=582 --dpi-desync-split-pos=1 --dpi-desync-split-seqovl-pattern="%BIN%tls_clienthello_4pda_to.bin" --new ^
+--lua-init=@"%LUA%blobs.lua" --lua-init=@"%LUA%zapret-lib.lua" --lua-init=@"%LUA%zapret-antidpi.lua" ^
+
+--filter-tcp=25565 --ipset-exclude="%LISTS%ipset-exclude.txt" --payload=all --out-range=-n5 --lua-desync=multisplit:pos=1:seqovl=582:seqovl_pattern=tls_4pda:payload=all --new ^
