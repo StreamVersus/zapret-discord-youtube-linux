@@ -307,88 +307,96 @@ get_strategy_path() {
 # Устанавливает глобальные переменные: tcp_ports, udp_ports, nfqws_params[]
 # Требует: USE_GAME_FILTER, GAME_FILTER_PORTS
 parse_bat_file() {
-    local file="$1"
-    local bin_path="bin/"
-    debug_log "Parsing .bat file: $file"
+    local file="$1" line args="" found=false continuation=false
+    local tcp_game="$GAME_FILTER_OFF_PORTS" udp_game="$GAME_FILTER_OFF_PORTS"
+    [[ "${USE_GAME_FILTER_TCP:-false}" == true ]] && tcp_game="$GAME_FILTER_PORTS"
+    [[ "${USE_GAME_FILTER_UDP:-false}" == true ]] && udp_game="$GAME_FILTER_PORTS"
 
-    # Читаем весь файл целиком
-    local content=$(cat "$file" | tr -d '\r')
-
-    debug_log "File content loaded"
-
-    # Заменяем переменные
-    content="${content//%BIN%/$bin_path}"
-    content="${content//%LISTS%/lists/}"
-
-    # Обрабатываем GameFilter
-    if [ "$USE_GAME_FILTER" = true ]; then
-        content="${content//%GameFilter%/$GAME_FILTER_PORTS}"
-        #TCP and UDP
-        if [ "$USE_GAME_FILTER_TCP" = true ]; then
-            content="${content//%GameFilterTCP%/$GAME_FILTER_PORTS}"
+    # Read only the winws command and its batch continuation lines, never execute
+    # the batch file as shell code.
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$found" == false ]]; then
+            if [[ "$line" =~ [Ww][Ii][Nn][Ww][Ss]2?\.[Ee][Xx][Ee]\"[[:space:]]*(.*) ]]; then
+                local command_args="${BASH_REMATCH[1]}"
+                [[ "$line" =~ [Ww][Ii][Nn][Ww][Ss]2\.[Ee][Xx][Ee] ]] && strategy_v2=true || strategy_v2=false
+                line="$command_args"
+                found=true
+            else
+                continue
+            fi
+        fi
+        [[ -z "${line//[[:space:]]/}" ]] && continue
+        if [[ "$line" =~ \^[[:space:]]*$ ]]; then
+            line="${line%\^*}"
+            continuation=true
         else
-            content="${content//%GameFilterTCP%/$GAME_FILTER_OFF_PORTS}"
+            continuation=false
         fi
+        args+=" $line"
+        [[ "$continuation" == false ]] && break
+        # Blank lines appear between continued profiles in newer strategies.
+    done < "$file"
+    if [[ "$found" == false ]]; then
+        echo "ERROR: winws command not found in $file" >&2
+        return 1
+    fi
 
-        if [ "$USE_GAME_FILTER_UDP" = true ]; then
-            content="${content//%GameFilterUDP%/$GAME_FILTER_PORTS}"
+    args="${args//%BIN%/bin/}"
+    args="${args//%LISTS%/lists/}"
+    args="${args//%LUA%/lua/}"
+    args="${args//%GameFilterTCP%/$tcp_game}"
+    args="${args//%GameFilterUDP%/$udp_game}"
+    args="${args//%GameFilter%/$tcp_game}"
+
+    # Tokenize Windows-style double quotes without eval or shell expansion.
+    local token="" char quoted=false escaped=false i
+    local -a tokens=()
+    for ((i=0; i<${#args}; i++)); do
+        char="${args:i:1}"
+        if [[ "$escaped" == true ]]; then
+            token+="$char"; escaped=false
+        elif [[ "$char" == '^' ]]; then
+            escaped=true
+        elif [[ "$char" == '"' ]]; then
+            [[ "$quoted" == true ]] && quoted=false || quoted=true
+        elif [[ "$char" =~ [[:space:]] && "$quoted" == false ]]; then
+            if [[ -n "$token" ]]; then tokens+=("$token"); token=""; fi
         else
-            content="${content//%GameFilterUDP%/$GAME_FILTER_OFF_PORTS}"
+            token+="$char"
         fi
-    else
-        content="${content//,%GameFilter%/}"
-        content="${content//%GameFilter%,/}"
-        #TCP and UDP
-        content="${content//,%GameFilterTCP%/}"
-        content="${content//%GameFilterTCP%,/}"
-        content="${content//,%GameFilterUDP%/}"
-        content="${content//%GameFilterUDP%,/}"
+    done
+    if [[ "$quoted" == true || "$escaped" == true ]]; then
+        echo "ERROR: invalid quoting in $file" >&2
+        return 1
     fi
+    [[ -n "$token" ]] && tokens+=("$token")
 
-    # Ищем --wf-tcp и --wf-udp
-    local wf_tcp_count=$(echo "$content" | grep -oP -- '--wf-tcp=' | wc -l)
-    local wf_udp_count=$(echo "$content" | grep -oP -- '--wf-udp=' | wc -l)
-
-    # Проверяем количество вхождений
-    if [ "$wf_tcp_count" -eq 0 ] || [ "$wf_udp_count" -eq 0 ]; then
-        echo "ERROR: --wf-tcp or --wf-udp not found in $file"
-        exit 1
+    tcp_ports=""; udp_ports=""; nfqws_params=()
+    for token in "${tokens[@]}"; do
+        case "$token" in
+            --wf-tcp=*|--wf-tcp-out=*)
+                [[ -z "$tcp_ports" ]] || { echo "ERROR: duplicate TCP ports in $file" >&2; return 1; }
+                tcp_ports="${token#*=}" ;;
+            --wf-udp=*|--wf-udp-out=*)
+                [[ -z "$udp_ports" ]] || { echo "ERROR: duplicate UDP ports in $file" >&2; return 1; }
+                udp_ports="${token#*=}" ;;
+            --wf-tcp-empty=1) ;; # Linux firewall already queues empty TCP packets.
+            --wf-*) echo "ERROR: unsupported Windows filter $token in $file" >&2; return 1 ;;
+            *)
+                # Updated strategy archives may not contain the user lists.
+                for user_list in ipset-exclude-user.txt list-exclude-user.txt list-general-user.txt; do
+                    if [[ "$token" == *"=lists/$user_list" && ! -e "$REPO_DIR/lists/$user_list" && -f "$BASE_DIR/user-lists/$user_list" ]]; then
+                        token="${token%%=*}=$BASE_DIR/user-lists/$user_list"
+                    fi
+                done
+                nfqws_params+=("$token") ;;
+        esac
+    done
+    if [[ ! "$tcp_ports" =~ ^[0-9,-]+$ || ! "$udp_ports" =~ ^[0-9,-]+$ || ${#nfqws_params[@]} -eq 0 ]]; then
+        echo "ERROR: invalid or missing ports or strategy parameters in $file" >&2
+        return 1
     fi
-
-    if [ "$wf_tcp_count" -gt 1 ]; then
-        echo "ERROR: Multiple --wf-tcp entries found in $file (found: $wf_tcp_count)"
-        exit 1
-    fi
-
-    if [ "$wf_udp_count" -gt 1 ]; then
-        echo "ERROR: Multiple --wf-udp entries found in $file (found: $wf_udp_count)"
-        exit 1
-    fi
-
-    # Извлекаем порты
-    tcp_ports=$(echo "$content" | grep -oP -- '--wf-tcp=\K[0-9,-]+' | head -n1)
-    udp_ports=$(echo "$content" | grep -oP -- '--wf-udp=\K[0-9,-]+' | head -n1)
-
-    debug_log "TCP ports: $tcp_ports"
-    debug_log "UDP ports: $udp_ports"
-
-    # Парсим с помощью grep -oP (Perl regex)
-    nfqws_params=()
-    while IFS= read -r match; do
-        if [[ "$match" =~ --filter-(tcp|udp)=([0-9,%-]+)[[:space:]]+(.*) ]]; then
-            local protocol="${BASH_REMATCH[1]}"
-            local ports="${BASH_REMATCH[2]}"
-            local nfqws_args="${BASH_REMATCH[3]}"
-
-            # Очищаем лишние пробелы
-            nfqws_args=$(echo "$match" | xargs)
-            nfqws_args="${nfqws_args//=^!/=!}"
-
-            nfqws_params+=("$nfqws_args")
-            debug_log "Matched protocol: $protocol, ports: $ports"
-            debug_log "NFQWS parameters: $nfqws_args"
-        fi
-    done < <(echo "$content" | grep -oP -- '--filter-(tcp|udp)=([0-9,-]+)\s+(?:[\s\S]*?--new|.*)')
 }
 
 # -----------------------------------------------------------------------------
@@ -402,16 +410,27 @@ start_nfqws() {
     stop_nfqws
     cd "$REPO_DIR" || handle_error "Не удалось перейти в директорию $REPO_DIR"
 
+    local mark_option="--dpi-desync-fwmark=$NFT_MARK"
+    [[ "${strategy_v2:-false}" == true ]] && mark_option="--fwmark=$NFT_MARK"
     local full_params=(
         "$NFQWS_PATH"
         --daemon
-        --dpi-desync-fwmark="$NFT_MARK"
+        "$mark_option"
         --qnum="$NFT_QUEUE_NUM"
     )
 
-    for params in "${nfqws_params[@]}"; do
-        full_params+=($params)
-    done
+    # nfqws2 defaults to an anonymous UID which cannot traverse private home
+    # directories. Drop privileges to the strategy directory's owner instead.
+    if [[ "${strategy_v2:-false}" == true ]]; then
+        local owner_uid owner_gid
+        owner_uid=$(stat -c '%u' "$REPO_DIR") || return 1
+        owner_gid=$(stat -c '%g' "$REPO_DIR") || return 1
+        if [[ "$owner_uid" != 0 ]]; then
+            full_params+=("--uid=$owner_uid:$owner_gid")
+        fi
+    fi
+
+    full_params+=("${nfqws_params[@]}")
 
     debug_log "Запуск NFQWS с параметрами: ${full_params[@]}"
     elevate "${full_params[@]}" ||
@@ -426,11 +445,6 @@ start_nfqws() {
 # Использует глобальные переменные из conf.env: interface, gamefiltertcp, gamefilterudp, strategy
 # Требует: REPO_DIR, NFQWS_PATH, STOP_SCRIPT
 run_zapret() {
-    # Остановка предыдущего экземпляра
-    stop_nfqws
-    firewall_clear
-    sleep 1
-
     # Установка USE_GAME_FILTER
     if [ "$gamefiltertcp" == "true" -a "$gamefilterudp" == "true" ]; then
         USE_GAME_FILTER=true
@@ -465,7 +479,12 @@ run_zapret() {
     fi
 
     # Парсим стратегию
-    parse_bat_file "$strategy_path"
+    parse_bat_file "$strategy_path" || return 1
+
+    # Validate the strategy before stopping the currently running instance.
+    stop_nfqws
+    firewall_clear
+    sleep 1
 
     # Настройка файрвола
     local backend

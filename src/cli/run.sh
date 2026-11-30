@@ -174,7 +174,7 @@ run_zapret_command() {
     fi
 
     # Запуск zapret
-    run_zapret
+    run_zapret || return 1
 
     echo ""
     echo "zapret запущен. Нажмите Ctrl+C для завершения..."
